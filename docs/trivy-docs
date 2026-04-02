@@ -1,0 +1,107 @@
+## Plan: Trivy Vulnerability Metrics Exporter — Go + Prometheus + Docker
+
+Create docs/trivy-docs.md covering the full system, plus all Go source files and Docker configs for a Trivy vulnerability metrics pipeline.
+
+**Phase 1: Architecture Overview (document section)**
+1. Document the full data pipeline:
+   - Trivy Server (Docker) holds vulnerability DB, serves scan requests on port 8080
+   - Trivy Client CLI submits scan, outputs JSON report to shared volume /results/report.json
+   - Go Exporter Service watches /results, parses JSON, updates Prometheus GaugeVec metrics, exposes /metrics on port 2112
+   - Prometheus container scrapes exporter /metrics every 30s
+   - Future frontend queries Prometheus via PromQL
+
+**Phase 2: Trivy JSON Report Fields (document section)**
+2. Exact fields to parse from Trivy JSON schema v2:
+   - ArtifactName — scanned image name (used as label `image`)
+   - Results[].Vulnerabilities[].VulnerabilityID — CVE ID
+   - Results[].Vulnerabilities[].Severity — CRITICAL | HIGH | MEDIUM | LOW | UNKNOWN
+   - Results[].Vulnerabilities[].Status — fixed | affected | will_not_fix | fix_deferred | end_of_life
+   - Results[].Vulnerabilities[].FixedVersion — empty = no fix available
+   - Results[].Vulnerabilities[].PkgName — affected package
+3. Fixability classification logic:
+   - Fixable: Status == "fixed" AND FixedVersion != ""
+   - Will Not Fix: Status == "will_not_fix"
+   - Fix Deferred: Status == "fix_deferred" OR Status == "end_of_life"
+   - No Fix Yet: Status == "affected"
+
+**Phase 3: Prometheus Metrics Design (document section)**
+4. Metrics to expose from the Go exporter:
+   - trivy_vulnerabilities_total GaugeVec{image, severity, status} — full breakdown
+   - trivy_cve_count_by_severity GaugeVec{image, severity} — total CVE count per severity
+   - trivy_fixable_vulnerabilities_total GaugeVec{image, severity} — fixable CVEs
+   - trivy_will_not_fix_total GaugeVec{image} — will_not_fix CVEs
+   - trivy_fix_deferred_total GaugeVec{image} — fix_deferred + end_of_life combined
+   - trivy_last_scan_timestamp_seconds GaugeVec{image} — unix timestamp of last parse
+
+**Phase 4: Go Application Architecture (code structure)**
+5. Package layout:
+   - trivy-exporter/main.go — wires registry, HTTP routes, file-watcher goroutine
+   - trivy-exporter/parser/trivy.go — Go structs mirroring Trivy JSON; Parse() func
+   - trivy-exporter/metrics/metrics.go — Metrics struct, NewMetrics(reg), Update(report) with Reset() + WithLabelValues().Set()
+   - trivy-exporter/handler/ingest.go — POST /ingest handler (alternative to file watch)
+   - trivy-exporter/go.mod — module trivy-exporter, require prometheus/client_golang v0.22+
+   - trivy-exporter/Dockerfile — multi-stage: golang:1.23-alpine builder → alpine:3.20 runtime
+
+6. Key implementation patterns from official Prometheus Go client docs:
+   - Use prometheus.NewRegistry() (not default global)
+   - Use prometheus.NewGaugeVec(opts, []string{labels...}) for all metrics
+   - Call reg.MustRegister(...) during init
+   - Use GaugeVec.Reset() before every update cycle (scan results replace; not additive)
+   - Then WithLabelValues(vals...).Set(float64(count)) for each bucket
+   - Expose via promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg})
+
+**Phase 5: Docker Compose (document section)**
+7. docker-compose.yml services:
+   - trivy: aquasec/trivy:latest, command: server --listen 0.0.0.0:8080, ports 8080:8080, named volume trivy-cache:/root/.cache/
+   - trivy-exporter: build ./trivy-exporter, ports 2112:2112, bind volume ./results:/results, env INGEST_MODE=file, RESULT_FILE=/results/report.json, SCAN_INTERVAL=60
+   - prometheus: prom/prometheus:latest, ports 9090:9090, volume ./prometheus.yml:/etc/prometheus/prometheus.yml
+   - volumes: trivy-cache (named), ./results (bind mount, shared with exporter)
+
+8. prometheus.yml:
+   - scrape_configs job_name: trivy-exporter, scrape_interval: 30s, static_configs target: trivy-exporter:2112
+
+9. Scan command flow (client side):
+   - Save JSON to file: trivy image --server http://localhost:8080 --format json -o ./results/report.json alpine:3.10
+   - OR via HTTP ingest: trivy image --server http://localhost:8080 --format json alpine:3.10 | curl -X POST -H 'Content-Type: application/json' --data-binary @- http://localhost:2112/ingest
+
+**Phase 6: PromQL Queries (document section)**
+10. Document PromQL for the future frontend:
+    - All severity breakdown per image: sum(trivy_cve_count_by_severity{image="X"}) by (severity)
+    - Critical CVE trend: trivy_cve_count_by_severity{severity="CRITICAL"}
+    - Fixable count: sum(trivy_fixable_vulnerabilities_total) by (image)
+    - Fixable ratio: trivy_fixable_vulnerabilities_total / on(image,severity) trivy_cve_count_by_severity
+    - Will-not-fix total: trivy_will_not_fix_total
+    - Severity heatmap all images: sum(trivy_vulnerabilities_total) by (image, severity)
+    - Delta from 24h ago: trivy_cve_count_by_severity - trivy_cve_count_by_severity offset 24h
+
+**Relevant files**
+- `docs/trivy-docs.md` — comprehensive guide covering all 6 phases
+- `trivy-exporter/main.go`
+- `trivy-exporter/parser/trivy.go`
+- `trivy-exporter/metrics/metrics.go`
+- `trivy-exporter/handler/ingest.go`
+- `trivy-exporter/go.mod`
+- `trivy-exporter/Dockerfile`
+- `docker-compose.yml` — four-service stack
+- `prometheus.yml` — scrape config
+
+**Verification**
+1. Trivy JSON field names confirmed via Context7 (VulnerabilityID, Severity, Status, FixedVersion all present in schema v2)
+2. Status values confirmed via Firecrawl on trivy.dev: fixed, affected, will_not_fix, fix_deferred, end_of_life
+3. --ignore-unfixed shorthand confirmed = --ignore-status affected,will_not_fix,fix_deferred,end_of_life
+4. Prometheus GaugeVec Reset() + Set() pattern confirmed correct for scan-replacement semantics
+5. promhttp.HandlerFor with custom registry pattern confirmed from official Prometheus Go guide
+6. /results bind mount shared between compose services ensures file watch mode works
+
+**Decisions**
+- GaugeVec not CounterVec: each scan replaces values, not accumulates; Reset() before each update
+- File watch as default mode, HTTP ingest as documented alternative
+- Go exporter on port 2112 (matches official Prometheus Go application guide example)
+- All Go packages under trivy-exporter/ directory (not root)
+- docs/trivy-docs.md as document path (matches open file in editor context)
+- No authentication on ingest endpoint for local/Docker private network use; note OWASP risk if exposed publicly
+
+**Further Considerations**
+1. Add Grafana as a 5th compose service once frontend design is underway
+2. Consider POST /scan endpoint that triggers trivy client scan + immediately updates metrics (self-contained mode)
+3. Add token auth on /ingest if the endpoint is ever exposed outside private Docker network

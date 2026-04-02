@@ -1,0 +1,82 @@
+services:
+  trivy:
+    image: ghcr.io/aquasecurity/trivy:latest
+    command: ["server", "--listen", "0.0.0.0:8088"]
+    ports:
+      - "8088:8088"
+    volumes:
+      - trivy-cache:/root/.cache/
+    networks:
+      - security-net
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      - BACKEND_ADDR=:8081
+      - TRIVY_SERVER=http://trivy:8088
+      - MANUAL_REPORTS_DIR=/data/manual-reports
+      - SCAN_INTERVAL=30s
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - AUTH_USERNAME=admin
+      - AUTH_PASSWORD=admin
+      - AUTH_JWT_SECRET=change-me-in-production
+      - AUTH_TOKEN_TTL=1h
+      - AUTH_JWT_ISSUER=trivy-uo
+    ports:
+      - "8081:8081"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - backend-data:/data
+      - trivy-cache:/root/.cache/trivy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    depends_on:
+      - trivy
+    networks:
+      - security-net
+
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=90d
+    ports:
+      - "9099:9099"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - backend
+    networks:
+      - security-net
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "3033:80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    depends_on:
+      - backend
+      - prometheus
+    networks:
+      - security-net
+
+networks:
+  security-net:
+    external: true
+    name: pangolin
+
+volumes:
+  trivy-cache:
+  backend-data:
+  prometheus-data:

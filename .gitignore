@@ -1,0 +1,57 @@
+# Backend (Go)
+backend/bin/
+backend/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+
+# Node/Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+frontend/.vite/
+coverage/
+frontend/coverage/
+*.tsbuildinfo
+
+# Dependencies
+vendor/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Docker
+.docker/
+docker-compose.override.yml
+
+# Prometheus/Metrics
+prometheus/data/
+
+# Trivy cache
+.cache/
+trivy-cache/
+
+# Sonar
+.scannerwork/
+.sonarlint/
