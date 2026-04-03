@@ -1,5 +1,13 @@
 import { api } from "./client";
-import type { ContainerItem, ManualReport, ManualScanRequest, ManualScanState, ScanResult } from "../types";
+import type {
+  AutomatedSBOMQuery,
+  AutomatedSBOMResponse,
+  ContainerItem,
+  ManualReport,
+  ManualScanRequest,
+  ManualScanState,
+  ScanResult,
+} from "../types";
 
 function normalizeReport<T extends { vulnerabilities?: unknown }>(report: T): T & { vulnerabilities: ManualReport["vulnerabilities"] } {
   return {
@@ -46,4 +54,23 @@ export async function deleteManualReport(id: string): Promise<void> {
 
 export async function cleanupUnsavedManualReports(): Promise<void> {
   await api.post("/api/manual-scans/cleanup-unsaved");
+}
+
+export async function fetchAutomatedSBOM(query: AutomatedSBOMQuery): Promise<AutomatedSBOMResponse> {
+  const { data } = await api.get<AutomatedSBOMResponse>("/api/sbom", {
+    params: {
+      image: query.image || undefined,
+      search: query.search || undefined,
+      type: query.type || undefined,
+      manager: query.manager || undefined,
+      license: query.license || undefined,
+      page: query.page,
+      pageSize: query.pageSize,
+    },
+  });
+
+  return {
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+    rowCount: Number.isFinite(data?.rowCount) ? data.rowCount : 0,
+  };
 }

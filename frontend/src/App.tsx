@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import "./App.css";
 import { api } from "./api/client";
 import { ManualScanDashboard } from "./components/ManualScanDashboard";
+import { SBOMDashboard } from "./components/SBOMDashboard";
 import { Sidebar } from "./components/Sidebar";
 import { CVETable } from "./components/CVETable";
 import { SeverityCards } from "./components/SeverityCards";
@@ -29,11 +30,13 @@ import {
 } from "./utils/vulnerabilities";
 import { useAuth } from "./auth/AuthContext";
 
+type DashboardMode = "global" | "manual" | "image" | "sbom";
+
 export default function App() {
   const { logout } = useAuth();
   const defaultSeverities = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
   const nofixStatuses = ["affected", "will_not_fix", "fix_deferred", "end_of_life"];
-  const [dashboardMode, setDashboardMode] = useState<"global" | "manual" | "image">("global");
+  const [dashboardMode, setDashboardMode] = useState<DashboardMode>("global");
   const [activeImage, setActiveImage] = useState<string | null>(null);
   const [trendWindow, setTrendWindow] = useState<TrendWindow>("30d");
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
@@ -109,7 +112,7 @@ export default function App() {
     };
   }, [hasUnsavedManual]);
 
-  async function navigateTo(mode: "global" | "manual" | "image", image: string | null = null) {
+  async function navigateTo(mode: DashboardMode, image: string | null = null) {
     if (dashboardMode === "manual" && mode !== "manual" && hasUnsavedManual) {
       const confirmed = globalThis.confirm("You have an unsaved manual scan report. Leave this dashboard and delete it?");
       if (!confirmed) {
@@ -175,6 +178,92 @@ export default function App() {
     );
   };
 
+  const renderAutomatedDashboard = () => (
+    <>
+      <header className="hero">
+        <h2>{selectedAutomatedImage ? `Container: ${selectedAutomatedImage}` : "Global Security Dashboard"}</h2>
+        <p>
+          Track vulnerabilities across your Docker images with fully automated Trivy scans at fixed intervals.
+          Last update: {(selected?.scannedAt ?? latestScannedAt) ? new Date((selected?.scannedAt ?? latestScannedAt) as string).toLocaleString() : "N/A"}
+        </p>
+      </header>
+
+      <SeverityCards
+        counts={counts}
+        activeCard={activeCard}
+        onCardClick={handleSeverityCardClick}
+      />
+
+      {selectedAutomatedImage ? (
+        <TrendChart
+          data={trendQuery.data}
+          isLoading={trendQuery.isLoading}
+          isError={trendQuery.isError}
+          window={trendWindow}
+          onWindowChange={setTrendWindow}
+        />
+      ) : (
+        <div className="charts-grid">
+          <TrendChart
+            data={trendQuery.data}
+            isLoading={trendQuery.isLoading}
+            isError={trendQuery.isError}
+            window={trendWindow}
+            onWindowChange={setTrendWindow}
+          />
+          <ImageTrendChart
+            data={imageTrendQuery.data}
+            isLoading={imageTrendQuery.isLoading}
+            isError={imageTrendQuery.isError}
+            window={trendWindow}
+            onWindowChange={setTrendWindow}
+          />
+        </div>
+      )}
+
+      <CVETable
+        rows={rows}
+        groupedRows={isGlobalView ? groupedGlobalRows : undefined}
+        isGlobal={isGlobalView}
+        selectedSeverities={tableSeverities}
+        onSelectedSeveritiesChange={setTableSeverities}
+        selectedStatuses={tableStatuses}
+        onSelectedStatusesChange={setTableStatuses}
+        containerRunningByImage={containerRunningByImage}
+      />
+    </>
+  );
+
+  const renderMainContent = () => {
+    if (dashboardMode === "manual") {
+      return (
+        <ManualScanDashboard
+          state={manualStateQuery.data}
+          isLoading={manualStateQuery.isLoading}
+          isError={manualStateQuery.isError}
+          selectedSeverities={tableSeverities}
+          onSelectedSeveritiesChange={setTableSeverities}
+          onRunScan={(payload) => {
+            runManualScanMutation.mutate(payload);
+          }}
+          onSaveReport={(id) => saveManualReportMutation.mutate(id)}
+          onDeleteReport={(id) => deleteManualReportMutation.mutate(id)}
+          scanPending={runManualScanMutation.isPending}
+          scanSucceeded={runManualScanMutation.isSuccess}
+          savePending={saveManualReportMutation.isPending}
+          deletePending={deleteManualReportMutation.isPending}
+          actionError={manualActionError}
+        />
+      );
+    }
+
+    if (dashboardMode === "sbom") {
+      return <SBOMDashboard />;
+    }
+
+    return renderAutomatedDashboard();
+  };
+
   return (
     <div className={`app-shell ${sidebarExpanded ? "sidebar-expanded" : "sidebar-collapsed"}`}>
       <Sidebar
@@ -187,6 +276,9 @@ export default function App() {
         onSelectManual={() => {
           void navigateTo("manual");
         }}
+        onSelectSBOM={() => {
+          void navigateTo("sbom");
+        }}
         onSelectImage={(image) => {
           void navigateTo("image", image);
         }}
@@ -197,79 +289,7 @@ export default function App() {
       />
 
       <main className="main-content">
-        {dashboardMode === "manual" ? (
-          <ManualScanDashboard
-            state={manualStateQuery.data}
-            isLoading={manualStateQuery.isLoading}
-            isError={manualStateQuery.isError}
-            selectedSeverities={tableSeverities}
-            onSelectedSeveritiesChange={setTableSeverities}
-            onRunScan={(payload) => {
-              runManualScanMutation.mutate(payload);
-            }}
-            onSaveReport={(id) => saveManualReportMutation.mutate(id)}
-            onDeleteReport={(id) => deleteManualReportMutation.mutate(id)}
-            scanPending={runManualScanMutation.isPending}
-            scanSucceeded={runManualScanMutation.isSuccess}
-            savePending={saveManualReportMutation.isPending}
-            deletePending={deleteManualReportMutation.isPending}
-            actionError={manualActionError}
-          />
-        ) : (
-          <>
-            <header className="hero">
-              <h2>{selectedAutomatedImage ? `Container: ${selectedAutomatedImage}` : "Global Security Dashboard"}</h2>
-              <p>
-                Track vulnerabilities across your Docker images with fully automated Trivy scans at fixed intervals.
-                Last update: {(selected?.scannedAt ?? latestScannedAt) ? new Date((selected?.scannedAt ?? latestScannedAt) as string).toLocaleString() : "N/A"}
-              </p>
-            </header>
-
-            <SeverityCards
-              counts={counts}
-              activeCard={activeCard}
-              onCardClick={handleSeverityCardClick}
-            />
-
-            {selectedAutomatedImage ? (
-              <TrendChart
-                data={trendQuery.data}
-                isLoading={trendQuery.isLoading}
-                isError={trendQuery.isError}
-                window={trendWindow}
-                onWindowChange={setTrendWindow}
-              />
-            ) : (
-              <div className="charts-grid">
-                <TrendChart
-                  data={trendQuery.data}
-                  isLoading={trendQuery.isLoading}
-                  isError={trendQuery.isError}
-                  window={trendWindow}
-                  onWindowChange={setTrendWindow}
-                />
-                <ImageTrendChart
-                  data={imageTrendQuery.data}
-                  isLoading={imageTrendQuery.isLoading}
-                  isError={imageTrendQuery.isError}
-                  window={trendWindow}
-                  onWindowChange={setTrendWindow}
-                />
-              </div>
-            )}
-
-            <CVETable
-              rows={rows}
-              groupedRows={isGlobalView ? groupedGlobalRows : undefined}
-              isGlobal={isGlobalView}
-              selectedSeverities={tableSeverities}
-              onSelectedSeveritiesChange={setTableSeverities}
-              selectedStatuses={tableStatuses}
-              onSelectedStatusesChange={setTableStatuses}
-              containerRunningByImage={containerRunningByImage}
-            />
-          </>
-        )}
+        {renderMainContent()}
       </main>
     </div>
   );

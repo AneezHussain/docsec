@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cleanupUnsavedManualReports,
   deleteManualReport,
+  fetchAutomatedSBOM,
   fetchAllVulnerabilities,
   fetchContainers,
   fetchManualScanState,
@@ -9,7 +10,7 @@ import {
   saveManualReport,
 } from "../api/backend";
 import { queryRange } from "../api/prometheus";
-import type { ManualScanRequest } from "../types";
+import type { AutomatedSBOMQuery, ManualScanRequest } from "../types";
 
 export type TrendWindow = "1m" | "10m" | "1h" | "24h" | "30d" | "1mo";
 
@@ -108,6 +109,15 @@ export function useCleanupUnsavedManualReportsMutation() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["manual-scans"] });
     },
+  });
+}
+
+export function useAutomatedSBOM(query: AutomatedSBOMQuery) {
+  return useQuery({
+    queryKey: ["sbom", query],
+    queryFn: () => fetchAutomatedSBOM(query),
+    placeholderData: keepPreviousData,
+    refetchInterval: 30000,
   });
 }
 

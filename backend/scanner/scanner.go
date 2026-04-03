@@ -82,10 +82,14 @@ func (s *Service) ValidateImageName(image string) error {
 }
 
 func (s *Service) ScanImage(ctx context.Context, image string) (store.ScanResult, error) {
-	return s.ScanImageWithOptions(ctx, ImageScanOptions{Image: image})
+	return s.scanImage(ctx, ImageScanOptions{Image: image}, true)
 }
 
 func (s *Service) ScanImageWithOptions(ctx context.Context, options ImageScanOptions) (store.ScanResult, error) {
+	return s.scanImage(ctx, options, false)
+}
+
+func (s *Service) scanImage(ctx context.Context, options ImageScanOptions, includeSBOM bool) (store.ScanResult, error) {
 	if err := s.ValidateImageName(options.Image); err != nil {
 		return store.ScanResult{}, err
 	}
@@ -93,12 +97,70 @@ func (s *Service) ScanImageWithOptions(ctx context.Context, options ImageScanOpt
 	start := time.Now()
 	log.Printf("trivy scan start image=%q trivy_server=%q username_set=%t auth_url_set=%t", options.Image, s.TrivyServerURL, strings.TrimSpace(options.Username) != "", strings.TrimSpace(options.AuthURL) != "")
 
-	args := []string{"image", "--server", s.TrivyServerURL, "--format", "json"}
-	if username := strings.TrimSpace(options.Username); username != "" {
-		args = append(args, "--username", username)
+	vulnReportRaw, stderrText, err := s.runTrivy(ctx, options, []string{"image", "--server", s.TrivyServerURL, "--format", "json", options.Image})
+	if err != nil {
+		log.Printf("trivy scan failed image=%q duration_ms=%d err=%v stderr=%q", options.Image, time.Since(start).Milliseconds(), err, truncate(stderrText, 1200))
+		return store.ScanResult{}, wrapScanError(ErrScanCommandFailed, fmt.Errorf("scan command failed: %w: %s", err, stderrText))
 	}
-	args = append(args, options.Image)
-	cmd := exec.CommandContext(ctx, "trivy", args...)
+
+	report, err := parser.ParseReport(vulnReportRaw)
+	if err != nil {
+		log.Printf("trivy parse failed image=%q duration_ms=%d err=%v", options.Image, time.Since(start).Milliseconds(), err)
+		return store.ScanResult{}, wrapScanError(ErrReportParseFailed, fmt.Errorf("failed to parse trivy report: %w", err))
+	}
+
+	scannedImage := report.ArtifactName
+	if scannedImage == "" {
+		scannedImage = options.Image
+	}
+
+	vulnerabilities := parser.FlattenVulnerabilities(report)
+
+	sbomFormat := ""
+	sbomSpecVersion := ""
+	sbomComponents := []parser.SBOMComponent{}
+
+	if includeSBOM {
+		sbomRaw, sbomStderr, sbomErr := s.runTrivy(ctx, options, []string{"image", "--server", s.TrivyServerURL, "--scanners", "vuln", "--format", "cyclonedx", options.Image})
+		if sbomErr != nil {
+			log.Printf("trivy sbom generation failed image=%q duration_ms=%d err=%v stderr=%q", options.Image, time.Since(start).Milliseconds(), sbomErr, truncate(sbomStderr, 1200))
+		} else {
+			doc, parseErr := parser.ParseCycloneDX(sbomRaw)
+			if parseErr != nil {
+				log.Printf("trivy sbom parse failed image=%q duration_ms=%d err=%v", options.Image, time.Since(start).Milliseconds(), parseErr)
+			} else {
+				sbomFormat = strings.TrimSpace(doc.BOMFormat)
+				sbomSpecVersion = strings.TrimSpace(doc.SpecVersion)
+				sbomComponents = parser.NormalizeCycloneDX(doc, vulnerabilities)
+			}
+		}
+	}
+
+	result := store.ScanResult{
+		Image:           scannedImage,
+		ScannedAt:       time.Now().UTC(),
+		Vulnerabilities: vulnerabilities,
+		SBOMFormat:      sbomFormat,
+		SBOMSpecVersion: sbomSpecVersion,
+		SBOMComponents:  sbomComponents,
+	}
+
+	log.Printf("trivy scan completed image=%q duration_ms=%d vulnerabilities=%d", result.Image, time.Since(start).Milliseconds(), len(result.Vulnerabilities))
+	return result, nil
+}
+
+func (s *Service) runTrivy(ctx context.Context, options ImageScanOptions, args []string) ([]byte, string, error) {
+	finalArgs := append([]string(nil), args...)
+	if username := strings.TrimSpace(options.Username); username != "" {
+		if len(finalArgs) > 0 {
+			last := finalArgs[len(finalArgs)-1]
+			finalArgs = append(finalArgs[:len(finalArgs)-1], "--username", username, last)
+		} else {
+			finalArgs = append(finalArgs, "--username", username)
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, "trivy", finalArgs...)
 	cmd.Env = os.Environ()
 	if strings.TrimSpace(options.Password) != "" {
 		cmd.Env = append(cmd.Env, "TRIVY_PASSWORD="+options.Password)
@@ -112,31 +174,8 @@ func (s *Service) ScanImageWithOptions(ctx context.Context, options ImageScanOpt
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
-		stderrText := strings.TrimSpace(stderr.String())
-		log.Printf("trivy scan failed image=%q duration_ms=%d err=%v stderr=%q", options.Image, time.Since(start).Milliseconds(), err, truncate(stderrText, 1200))
-		return store.ScanResult{}, wrapScanError(ErrScanCommandFailed, fmt.Errorf("scan command failed: %w: %s", err, stderrText))
-	}
-
-	report, err := parser.ParseReport(stdout.Bytes())
-	if err != nil {
-		log.Printf("trivy parse failed image=%q duration_ms=%d err=%v", options.Image, time.Since(start).Milliseconds(), err)
-		return store.ScanResult{}, wrapScanError(ErrReportParseFailed, fmt.Errorf("failed to parse trivy report: %w", err))
-	}
-
-	scannedImage := report.ArtifactName
-	if scannedImage == "" {
-		scannedImage = options.Image
-	}
-
-	result := store.ScanResult{
-		Image:           scannedImage,
-		ScannedAt:       time.Now().UTC(),
-		Vulnerabilities: parser.FlattenVulnerabilities(report),
-	}
-
-	log.Printf("trivy scan completed image=%q duration_ms=%d vulnerabilities=%d", result.Image, time.Since(start).Milliseconds(), len(result.Vulnerabilities))
-	return result, nil
+	err := cmd.Run()
+	return stdout.Bytes(), strings.TrimSpace(stderr.String()), err
 }
 
 func truncate(value string, maxLen int) string {

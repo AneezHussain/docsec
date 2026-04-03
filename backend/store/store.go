@@ -11,6 +11,9 @@ type ScanResult struct {
 	Image           string                         `json:"image"`
 	ScannedAt       time.Time                      `json:"scannedAt"`
 	Vulnerabilities []parser.DetectedVulnerability `json:"vulnerabilities"`
+	SBOMFormat      string                         `json:"sbomFormat,omitempty"`
+	SBOMSpecVersion string                         `json:"sbomSpecVersion,omitempty"`
+	SBOMComponents  []parser.SBOMComponent         `json:"sbomComponents,omitempty"`
 }
 
 type Store struct {

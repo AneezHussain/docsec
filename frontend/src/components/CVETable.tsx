@@ -44,7 +44,6 @@ type GlobalCardsSectionProps = {
 
 type InlinePaginationProps = Readonly<{
   pagination: { pageIndex: number; pageSize: number };
-  setPagination: Dispatch<SetStateAction<{ pageIndex: number; pageSize: number }>>;
   pageCount: number;
   onPrev: () => void;
   onNext: () => void;
@@ -114,24 +113,9 @@ function createExpandedMap(groups: CategoryView[]): Record<string, boolean> {
   return next;
 }
 
-function InlinePagination({ pagination, setPagination, pageCount, onPrev, onNext, canPrev, canNext }: InlinePaginationProps) {
+function InlinePagination({ pagination, pageCount, onPrev, onNext, canPrev, canNext }: InlinePaginationProps) {
   return (
     <div className="inline-pagination">
-      <label htmlFor="page-size-inline">Rows</label>
-      <select
-        id="page-size-inline"
-        value={pagination.pageSize}
-        onChange={(e) => {
-          const pageSize = Number(e.target.value);
-          setPagination({ pageIndex: 0, pageSize });
-        }}
-      >
-        {[5, 10].map((size) => (
-          <option key={size} value={size}>
-            {size}
-          </option>
-        ))}
-      </select>
       <span className="page-info">Page {pagination.pageIndex + 1} of {pageCount}</span>
       <div className="page-actions">
         <button onClick={onPrev} disabled={!canPrev}>
@@ -306,7 +290,7 @@ export function CVETable({
   const [globalFilter, setGlobalFilter] = useState("");
   const [selectedSeveritiesLocal, setSelectedSeveritiesLocal] = useState<string[]>(severityOptions);
   const [selectedStatusesLocal, setSelectedStatusesLocal] = useState<string[]>([]);
-  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 5 });
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [cardPagination, setCardPagination] = useState<Record<string, number>>({});
 
@@ -553,7 +537,6 @@ export function CVETable({
           {isLocalView && (
             <InlinePagination
               pagination={pagination}
-              setPagination={setPagination}
               pageCount={Math.max(table.getPageCount(), 1)}
               onPrev={() => table.previousPage()}
               onNext={() => table.nextPage()}

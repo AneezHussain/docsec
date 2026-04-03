@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Boxes, Shield, Search, ChevronLeft, ScanSearch, Box, Play, Square, UserRound, LogOut } from "lucide-react";
+import { Boxes, Shield, Search, ChevronLeft, ScanSearch, Box, Database, Play, Square, UserRound, LogOut } from "lucide-react";
 import type { ContainerItem } from "../types";
 
 type Props = {
   containers: ContainerItem[];
-  dashboardMode: "global" | "manual" | "image";
+  dashboardMode: "global" | "manual" | "image" | "sbom";
   activeImage: string | null;
   onSelectGlobal: () => void;
   onSelectManual: () => void;
+  onSelectSBOM: () => void;
   onSelectImage: (image: string) => void;
   isExpanded: boolean;
   onToggleExpand: () => void;
@@ -15,7 +16,7 @@ type Props = {
   onSignOut: () => void;
 };
 
-export function Sidebar({ containers, dashboardMode, activeImage, onSelectGlobal, onSelectManual, onSelectImage, isExpanded, onToggleExpand, userName, onSignOut }: Readonly<Props>) {
+export function Sidebar({ containers, dashboardMode, activeImage, onSelectGlobal, onSelectManual, onSelectSBOM, onSelectImage, isExpanded, onToggleExpand, userName, onSignOut }: Readonly<Props>) {
   const [searchTerm, setSearchTerm] = useState("");
   const [focusSearchOnExpand, setFocusSearchOnExpand] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -47,7 +48,7 @@ export function Sidebar({ containers, dashboardMode, activeImage, onSelectGlobal
           <>
             <div className="brand">
               <Shield size={20} />
-              <h1>Trivy Ops</h1>
+              <h1>Docsec</h1>
             </div>
             <button className="toggle-btn" onClick={onToggleExpand} title={isExpanded ? "Collapse" : "Expand"}>
               <ChevronLeft size={18} style={{ transform: "rotate(0deg)", transition: "transform 0.2s" }} />
@@ -58,7 +59,7 @@ export function Sidebar({ containers, dashboardMode, activeImage, onSelectGlobal
             <button className="toggle-btn" onClick={onToggleExpand} title={isExpanded ? "Collapse" : "Expand"}>
               <ChevronLeft size={18} style={{ transform: "rotate(180deg)", transition: "transform 0.2s" }} />
             </button>
-            <div className="logo-btn" title="Trivy Ops">
+            <div className="logo-btn" title="Docsec">
               <Shield size={20} />
             </div>
           </>
@@ -81,6 +82,15 @@ export function Sidebar({ containers, dashboardMode, activeImage, onSelectGlobal
       >
         <ScanSearch size={18} />
         {isExpanded && <span>Manual Scan</span>}
+      </button>
+
+      <button
+        className={`container-item ${dashboardMode === "sbom" ? "active" : ""}`}
+        onClick={onSelectSBOM}
+        title="SBOM Dashboard"
+      >
+        <Database size={18} />
+        {isExpanded && <span>SBOM</span>}
       </button>
 
       {isExpanded && (

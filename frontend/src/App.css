@@ -1608,3 +1608,176 @@ tr:hover td {
     width: fit-content;
   }
 }
+
+.sbom-panel {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.sbom-toolbar-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.sbom-search-wrapper {
+  min-height: 42px;
+}
+
+.sbom-filter-menu {
+  min-width: 280px;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.sbom-filter-menu .manual-field input,
+.sbom-filter-menu .manual-field select {
+  width: 100%;
+  background: #0a1223;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0.5rem;
+  color: #e6edf3;
+  padding: 0.55rem 0.65rem;
+}
+
+.sbom-filter-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.2rem;
+}
+
+.sbom-table-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sbom-meta-left,
+.sbom-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.sbom-meta-right {
+  justify-content: flex-end;
+}
+
+.sbom-active-filters {
+  margin-top: -0.15rem;
+}
+
+.sbom-active-filters .filter-pill {
+  background: rgba(10, 18, 35, 0.96);
+  border: 1px solid rgba(88, 166, 255, 0.28);
+  color: #e6edf3;
+}
+
+.sbom-active-filters .filter-pill:hover {
+  border-color: rgba(88, 166, 255, 0.55);
+  background: rgba(88, 166, 255, 0.12);
+}
+
+.sbom-results-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.34rem 0.7rem;
+  background: #080808;
+  color: #f3f6ff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.sbom-export-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.8rem;
+}
+
+.sbom-table-wrap {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.7rem;
+  overflow-x: auto;
+  overflow-y: visible;
+  min-height: 580px;
+}
+
+.sbom-table-wrap table {
+  min-width: 1180px;
+}
+
+.sbom-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.16rem 0.48rem;
+  font-size: 0.74rem;
+  border: 1px solid rgba(144, 199, 255, 0.7);
+  color: #f7fbff;
+  background: rgba(12, 42, 84, 0.92);
+}
+
+.sbom-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  border-radius: 999px;
+  padding: 0.14rem 0.45rem;
+  background: rgba(10, 77, 112, 0.92);
+  border: 1px solid rgba(103, 209, 255, 0.68);
+  color: #f7fdff;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.sbom-purl {
+  display: inline-block;
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #9fb0cc;
+}
+
+.sbom-inline-pagination {
+  padding-left: 0.1rem;
+}
+
+.sbom-page-inline {
+  gap: 0.7rem;
+}
+
+.sbom-table-pagination {
+  justify-content: flex-end;
+}
+
+.sbom-page-actions button {
+  min-width: 88px;
+  height: 34px;
+}
+
+@media (max-width: 980px) {
+  .sbom-toolbar-main {
+    grid-template-columns: 1fr;
+  }
+
+  .sbom-filter-dropdown {
+    justify-self: start;
+  }
+
+  .sbom-table-meta {
+    align-items: flex-start;
+  }
+
+  .sbom-meta-right {
+    justify-content: flex-start;
+  }
+}

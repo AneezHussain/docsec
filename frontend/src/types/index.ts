@@ -26,6 +26,47 @@ export type ScanResult = {
   image: string;
   scannedAt: string;
   vulnerabilities: Vulnerability[];
+  sbomFormat?: string;
+  sbomSpecVersion?: string;
+  sbomComponents?: AutomatedSBOMComponent[];
+};
+
+export type AutomatedSBOMComponent = {
+  type: string;
+  name: string;
+  version: string;
+  packageManager: string;
+  license: string;
+  purl: string;
+  linkedVulnerabilities?: string[];
+};
+
+export type AutomatedSBOMRow = {
+  image: string;
+  scannedAt: string;
+  type: string;
+  name: string;
+  version: string;
+  packageManager: string;
+  license: string;
+  purl: string;
+  linkedVulnerabilities?: string[];
+  linkedVulnerabilityCount: number;
+};
+
+export type AutomatedSBOMResponse = {
+  rows: AutomatedSBOMRow[];
+  rowCount: number;
+};
+
+export type AutomatedSBOMQuery = {
+  image?: string;
+  search?: string;
+  type?: string;
+  manager?: string;
+  license?: string;
+  page: number;
+  pageSize: number;
 };
 
 export type ImageVulnerabilityGroup = {
