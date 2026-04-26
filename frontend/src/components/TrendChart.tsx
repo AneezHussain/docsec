@@ -36,7 +36,6 @@ const WINDOW_OPTIONS: Array<{ value: TrendWindow; label: string }> = [
   { value: "10m", label: "10 min" },
   { value: "1h", label: "1 hour" },
   { value: "24h", label: "24 hours" },
-  { value: "30d", label: "30 days" },
   { value: "1mo", label: "1 month" },
 ];
 
@@ -118,7 +117,13 @@ export function TrendChart({ data, isLoading, isError, window, onWindowChange }:
       <ResponsiveContainer width="100%" height={280}>
         <LineChart data={rows}>
           <CartesianGrid strokeDasharray="3 3" stroke="#243047" />
-          <XAxis dataKey="time" stroke="#a2b0cc" />
+          <XAxis
+            dataKey="ts"
+            type="number"
+            domain={["dataMin", "dataMax"]}
+            tickFormatter={(value) => formatTimestamp(Number(value), window)}
+            stroke="#a2b0cc"
+          />
           <YAxis stroke="#a2b0cc" />
           <Tooltip content={<CustomTooltip />}/>
           {SEVERITY_LINES.map((line) => (
@@ -146,13 +151,16 @@ function buildRows(payload: PromRangeResponse, window: TrendWindow) {
     }
   }
 
-  return Array.from(map.values())
-    .sort((a, b) => a.ts - b.ts)
-    .map((row) => ({
-      ...row,
-      time: formatTimestamp(row.ts, window),
-      timestampLabel: formatTimestampFull(row.ts),
-    }));
+  const sortedTimestamps = Array.from(map.keys()).sort((a, b) => a - b);
+  if (sortedTimestamps.length === 0) {
+    return [];
+  }
+
+  return sortedTimestamps.map((ts) => ({
+    ...map.get(ts)!,
+    time: formatTimestamp(ts, window),
+    timestampLabel: formatTimestampFull(ts),
+  }));
 }
 
 function normalizeSeverity(severity?: string): keyof Omit<TrendRow, "ts"> | null {
@@ -165,7 +173,7 @@ function normalizeSeverity(severity?: string): keyof Omit<TrendRow, "ts"> | null
 
 function formatTimestamp(ts: number, window: TrendWindow): string {
   const d = new Date(ts * 1000);
-  if (window === "30d" || window === "1mo") {
+  if (window === "1mo") {
     return d.toLocaleDateString([], { month: "short", day: "2-digit" });
   }
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

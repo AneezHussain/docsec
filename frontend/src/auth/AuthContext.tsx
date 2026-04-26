@@ -23,7 +23,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
 
   useEffect(() => {
-    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+    const raw = sessionStorage.getItem(AUTH_STORAGE_KEY);
     if (!raw) {
       return;
     }
@@ -31,27 +31,27 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     try {
       const parsed = JSON.parse(raw) as Partial<StoredAuthState>;
       if (!parsed.token || !parsed.expiresAt) {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
+        sessionStorage.removeItem(AUTH_STORAGE_KEY);
         return;
       }
 
       const expiry = Date.parse(parsed.expiresAt);
       if (Number.isNaN(expiry) || expiry <= Date.now()) {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
+        sessionStorage.removeItem(AUTH_STORAGE_KEY);
         return;
       }
 
       setToken(parsed.token);
       setExpiresAt(parsed.expiresAt);
     } catch {
-      localStorage.removeItem(AUTH_STORAGE_KEY);
+      sessionStorage.removeItem(AUTH_STORAGE_KEY);
     }
   }, []);
 
   const logout = useCallback(() => {
     setToken(null);
     setExpiresAt(null);
-    localStorage.removeItem(AUTH_STORAGE_KEY);
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
   }, []);
 
   useEffect(() => {
@@ -84,7 +84,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
       expiresAt: response.expiresAt,
     };
 
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextState));
+    sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextState));
     setToken(nextState.token);
     setExpiresAt(nextState.expiresAt);
   }, []);

@@ -3,7 +3,7 @@ services:
     image: ghcr.io/aquasecurity/trivy:latest
     command: ["server", "--listen", "0.0.0.0:8088"]
     ports:
-      - "8088:8088"
+      - "127.0.0.1:8088:8088"
     volumes:
       - trivy-cache:/root/.cache/
     networks:
@@ -13,18 +13,22 @@ services:
     build:
       context: ./backend
     environment:
-      - BACKEND_ADDR=:8081
-      - TRIVY_SERVER=http://trivy:8088
-      - MANUAL_REPORTS_DIR=/data/manual-reports
-      - SCAN_INTERVAL=30s
-      - DOCKER_HOST=unix:///var/run/docker.sock
-      - AUTH_USERNAME=admin
-      - AUTH_PASSWORD=admin
-      - AUTH_JWT_SECRET=change-me-in-production
-      - AUTH_TOKEN_TTL=1h
-      - AUTH_JWT_ISSUER=trivy-uo
+      - BACKEND_ADDR=${BACKEND_ADDR:-:8081}
+      - TRIVY_SERVER=${TRIVY_SERVER:-http://trivy:8088}
+      - MANUAL_REPORTS_DIR=${MANUAL_REPORTS_DIR:-/data/manual-reports}
+      - SCAN_INTERVAL=${SCAN_INTERVAL:-30s}
+      - DOCKER_HOST=${DOCKER_HOST:-unix:///var/run/docker.sock}
+      - AUTH_USERNAME=${AUTH_USERNAME:?AUTH_USERNAME is required}
+      - AUTH_PASSWORD=${AUTH_PASSWORD:?AUTH_PASSWORD is required}
+      - AUTH_JWT_SECRET=${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required}
+      - AUTH_TOKEN_TTL=${AUTH_TOKEN_TTL:-1h}
+      - AUTH_JWT_ISSUER=${AUTH_JWT_ISSUER:-trivy-uo}
+      - NVD_API_URL=${NVD_API_URL:-https://services.nvd.nist.gov/rest/json/cves/2.0}
+      - NVD_API_KEY=${NVD_API_KEY:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:3033}
+      - TRIVY_ALLOWED_AUTH_HOSTS=${TRIVY_ALLOWED_AUTH_HOSTS:-}
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - backend-data:/data
@@ -46,7 +50,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=90d
     ports:
-      - "9099:9099"
+      - "127.0.0.1:9099:9099"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -58,8 +62,10 @@ services:
   frontend:
     build:
       context: ./frontend
+      args:
+        - VITE_DEFAULT_TREND_WINDOW=${VITE_DEFAULT_TREND_WINDOW:-1mo}
     ports:
-      - "3033:80"
+      - "127.0.0.1:3033:80"
     logging:
       driver: json-file
       options:

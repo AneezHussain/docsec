@@ -26,6 +26,7 @@ RUN apk add --no-cache ca-certificates tzdata curl \
 
 COPY --from=builder /app/backend /app/backend
 
+
 EXPOSE 8081
 ENV BACKEND_ADDR=:8081
 ENV TRIVY_SERVER=http://trivy:8080

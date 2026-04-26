@@ -170,7 +170,6 @@ export function ImageTrendChart({ data, isLoading, isError, window, onWindowChan
             <option value="10m">10 min</option>
             <option value="1h">1 hour</option>
             <option value="24h">24 hours</option>
-            <option value="30d">30 days</option>
             <option value="1mo">1 month</option>
           </select>
         </div>
@@ -252,7 +251,7 @@ function buildChartData(payload: PromRangeResponse, window: TrendWindow): ChartD
 
 function formatTimestamp(ts: number, window: TrendWindow): string {
   const d = new Date(ts * 1000);
-  if (window === "30d" || window === "1mo") {
+  if (window === "1mo") {
     return d.toLocaleDateString([], { month: "short", day: "2-digit" });
   }
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

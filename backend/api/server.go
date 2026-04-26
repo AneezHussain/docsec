@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -22,15 +24,31 @@ import (
 )
 
 type Server struct {
-	docker  *dockerclient.Service
-	scanner *scanner.Service
-	metrics *metrics.Service
-	store   *store.Store
-	manual  *store.ManualReportStore
-	auth    AuthConfig
+	docker         *dockerclient.Service
+	scanner        *scanner.Service
+	metrics        *metrics.Service
+	store          *store.Store
+	manual         *store.ManualReportStore
+	auth           AuthConfig
+	allowedOrigins map[string]struct{}
+	loginLimiter   *loginRateLimiter
 
 	mu          sync.Mutex
 	knownImages map[string]struct{}
+}
+
+type loginLimiterState struct {
+	windowStart  time.Time
+	attemptCount int
+	blockedUntil time.Time
+}
+
+type loginRateLimiter struct {
+	mu          sync.Mutex
+	window      time.Duration
+	maxAttempts int
+	blockFor    time.Duration
+	states      map[string]loginLimiterState
 }
 
 type manualScanRequest struct {
@@ -47,6 +65,7 @@ type sbomResponse struct {
 
 type sbomRow struct {
 	Image                    string    `json:"image"`
+	Images                   []string  `json:"images,omitempty"`
 	ScannedAt                time.Time `json:"scannedAt"`
 	Type                     string    `json:"type"`
 	Name                     string    `json:"name"`
@@ -65,6 +84,11 @@ type sbomImageSummary struct {
 }
 
 const methodNotAllowedMessage = "method not allowed"
+
+const (
+	maxManualScanBodyBytes = 64 * 1024
+	maxLoginBodyBytes      = 8 * 1024
+)
 
 type ctxKey int
 
@@ -90,21 +114,32 @@ func (w *loggingResponseWriter) Write(data []byte) (int, error) {
 	return bytesWritten, err
 }
 
-func NewServer(docker *dockerclient.Service, scannerService *scanner.Service, metricService *metrics.Service, resultStore *store.Store, manualStore *store.ManualReportStore, authConfig AuthConfig) *Server {
+func NewServer(docker *dockerclient.Service, scannerService *scanner.Service, metricService *metrics.Service, resultStore *store.Store, manualStore *store.ManualReportStore, authConfig AuthConfig, corsAllowedOrigins []string) *Server {
+	allowedOrigins := make(map[string]struct{}, len(corsAllowedOrigins))
+	for _, origin := range corsAllowedOrigins {
+		trimmed := strings.TrimSpace(origin)
+		if trimmed == "" {
+			continue
+		}
+		allowedOrigins[trimmed] = struct{}{}
+	}
+
 	return &Server{
-		docker:      docker,
-		scanner:     scannerService,
-		metrics:     metricService,
-		store:       resultStore,
-		manual:      manualStore,
-		auth:        authConfig,
-		knownImages: make(map[string]struct{}),
+		docker:         docker,
+		scanner:        scannerService,
+		metrics:        metricService,
+		store:          resultStore,
+		manual:         manualStore,
+		auth:           authConfig,
+		allowedOrigins: allowedOrigins,
+		loginLimiter:   newLoginRateLimiter(5*time.Minute, 10, 15*time.Minute),
+		knownImages:    make(map[string]struct{}),
 	}
 }
 
 func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
+	mux.Handle("/api/auth/login", s.withLoginRateLimit(http.HandlerFunc(s.handleAuthLogin)))
 	mux.HandleFunc("/api/containers", s.handleContainers)
 	mux.HandleFunc("/api/images", s.handleImages)
 	mux.HandleFunc("/api/manual-scans/cleanup-unsaved", s.handleManualCleanupUnsaved)
@@ -182,7 +217,7 @@ func (s *Server) handleManualScans(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.manual.State())
 	case http.MethodPost:
 		var req manualScanRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, maxManualScanBodyBytes, &req); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body"))
 			return
 		}
@@ -307,55 +342,114 @@ func (s *Server) handleSBOM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := r.URL.Query()
-	imageFilter := strings.TrimSpace(query.Get("image"))
-	search := strings.ToLower(strings.TrimSpace(query.Get("search")))
-	typeFilters := parseCSVLower(query.Get("type"))
-	managerFilters := parseCSVLower(query.Get("manager"))
-	licenseFilters := parseCSVLower(query.Get("license"))
-	sortBy := strings.ToLower(strings.TrimSpace(query.Get("sortBy")))
-	sortDir := strings.ToLower(strings.TrimSpace(query.Get("sortDir")))
+	filters := sbomQueryFilters{
+		image:    strings.TrimSpace(query.Get("image")),
+		search:   strings.ToLower(strings.TrimSpace(query.Get("search"))),
+		types:    parseCSVLower(query.Get("type")),
+		managers: parseCSVLower(query.Get("manager")),
+		licenses: parseCSVLower(query.Get("license")),
+		sortBy:   strings.ToLower(strings.TrimSpace(query.Get("sortBy"))),
+		sortDir:  strings.ToLower(strings.TrimSpace(query.Get("sortDir"))),
+		page:     parseQueryInt(query.Get("page"), 0),
+		pageSize: parseQueryInt(query.Get("pageSize"), 25),
+	}
 
-	page := parseQueryInt(query.Get("page"), 0)
+	rows := s.buildSBOMRows(filters)
+	rowCount := len(rows)
+	start, end := paginateRows(rowCount, filters.page, filters.pageSize)
+
+	writeJSON(w, http.StatusOK, sbomResponse{
+		Rows:     rows[start:end],
+		RowCount: rowCount,
+	})
+}
+
+type sbomQueryFilters struct {
+	image    string
+	search   string
+	types    []string
+	managers []string
+	licenses []string
+	sortBy   string
+	sortDir  string
+	page     int
+	pageSize int
+}
+
+func (s *Server) buildSBOMRows(filters sbomQueryFilters) []sbomRow {
+	if filters.page < 0 {
+		filters.page = 0
+	}
+	if filters.pageSize <= 0 {
+		filters.pageSize = 25
+	}
+	if filters.pageSize > 200 {
+		filters.pageSize = 200
+	}
+
+	grouped := make(map[string]*sbomRow)
+	for _, result := range s.store.Snapshot() {
+		if filters.image != "" && !strings.EqualFold(result.Image, filters.image) {
+			continue
+		}
+		for _, component := range result.SBOMComponents {
+			s.addSBOMComponent(grouped, result, component)
+		}
+	}
+
+	rows := make([]sbomRow, 0, len(grouped))
+	for _, row := range grouped {
+		row.Images = sortedUniqueStrings(row.Images)
+		if len(row.Images) > 0 {
+			row.Image = row.Images[0]
+		}
+		if !matchesSBOMRowFilters(*row, filters.search, filters.types, filters.managers, filters.licenses) {
+			continue
+		}
+		rows = append(rows, *row)
+	}
+
+	sortSBOMRows(rows, filters.sortBy, filters.sortDir)
+	return rows
+}
+
+func (s *Server) addSBOMComponent(grouped map[string]*sbomRow, result store.ScanResult, component parser.SBOMComponent) {
+	key := sbomRowGroupKey(component)
+	row, ok := grouped[key]
+	if !ok {
+		uniqueVulnerabilities := sortedUniqueStrings(component.LinkedVulnerabilities)
+		grouped[key] = &sbomRow{
+			Image:                    result.Image,
+			ScannedAt:                result.ScannedAt,
+			Type:                     component.Type,
+			Name:                     component.Name,
+			Version:                  component.Version,
+			PackageManager:           component.PackageManager,
+			License:                  component.License,
+			PURL:                     component.PURL,
+			LinkedVulnerabilities:    uniqueVulnerabilities,
+			LinkedVulnerabilityCount: len(uniqueVulnerabilities),
+			Images:                   []string{result.Image},
+		}
+		return
+	}
+
+	row.ScannedAt = maxTime(row.ScannedAt, result.ScannedAt)
+	row.LinkedVulnerabilities = mergeUniqueStrings(row.LinkedVulnerabilities, component.LinkedVulnerabilities)
+	row.LinkedVulnerabilityCount = len(row.LinkedVulnerabilities)
+	row.Images = mergeUniqueStrings(row.Images, []string{result.Image})
+}
+
+func paginateRows(rowCount, page, pageSize int) (int, int) {
 	if page < 0 {
 		page = 0
 	}
-	pageSize := parseQueryInt(query.Get("pageSize"), 20)
 	if pageSize <= 0 {
 		pageSize = 20
 	}
 	if pageSize > 200 {
 		pageSize = 200
 	}
-
-	rows := make([]sbomRow, 0)
-	for _, result := range s.store.Snapshot() {
-		if imageFilter != "" && !strings.EqualFold(result.Image, imageFilter) {
-			continue
-		}
-
-		for _, component := range result.SBOMComponents {
-			row := sbomRow{
-				Image:                    result.Image,
-				ScannedAt:                result.ScannedAt,
-				Type:                     component.Type,
-				Name:                     component.Name,
-				Version:                  component.Version,
-				PackageManager:           component.PackageManager,
-				License:                  component.License,
-				PURL:                     component.PURL,
-				LinkedVulnerabilities:    component.LinkedVulnerabilities,
-				LinkedVulnerabilityCount: len(component.LinkedVulnerabilities),
-			}
-
-			if !matchesSBOMRowFilters(row, search, typeFilters, managerFilters, licenseFilters) {
-				continue
-			}
-			rows = append(rows, row)
-		}
-	}
-
-	sortSBOMRows(rows, sortBy, sortDir)
-	rowCount := len(rows)
 
 	start := page * pageSize
 	if start > rowCount {
@@ -365,11 +459,7 @@ func (s *Server) handleSBOM(w http.ResponseWriter, r *http.Request) {
 	if end > rowCount {
 		end = rowCount
 	}
-
-	writeJSON(w, http.StatusOK, sbomResponse{
-		Rows:     rows[start:end],
-		RowCount: rowCount,
-	})
+	return start, end
 }
 
 func (s *Server) handleSBOMImages(w http.ResponseWriter, r *http.Request) {
@@ -408,7 +498,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req authLoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxLoginBodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body"))
 		return
 	}
@@ -475,7 +565,15 @@ func (s *Server) reconcileKnownImages(images []string) []string {
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if _, ok := s.allowedOrigins[origin]; !ok {
+				writeError(w, http.StatusForbidden, errors.New("origin not allowed"))
+				return
+			}
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
@@ -484,6 +582,29 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) withLoginRateLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := loginRateLimitKey(r)
+		if !s.loginLimiter.Allow(key) {
+			writeError(w, http.StatusTooManyRequests, errors.New("too many login attempts"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func loginRateLimitKey(r *http.Request) string {
+	remoteIP := strings.TrimSpace(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(remoteIP)
+	if err == nil {
+		remoteIP = host
+	}
+	if remoteIP == "" {
+		remoteIP = "unknown"
+	}
+	return "login:" + remoteIP
 }
 
 func (s *Server) withAPIAuth(next http.Handler) http.Handler {
@@ -504,6 +625,17 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 
 func (s *Server) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		log.Printf("metrics auth debug path=%q auth_header=%q basic_ok=%t basic_user=%q", r.URL.Path, r.Header.Get("Authorization"), ok, username)
+		if ok {
+			if s.validateCredentials(username, password) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
+			return
+		}
+
 		if err := s.authorizeRequest(r); err != nil {
 			writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
 			return
@@ -564,6 +696,63 @@ func parseCSVLower(raw string) []string {
 	return out
 }
 
+func sbomRowGroupKey(component parser.SBOMComponent) string {
+	parts := []string{
+		strings.ToLower(strings.TrimSpace(component.Type)),
+		strings.ToLower(strings.TrimSpace(component.Name)),
+		strings.ToLower(strings.TrimSpace(component.Version)),
+		strings.ToLower(strings.TrimSpace(component.PackageManager)),
+		strings.ToLower(strings.TrimSpace(component.License)),
+		strings.ToLower(strings.TrimSpace(component.PURL)),
+	}
+	return strings.Join(parts, "|")
+}
+
+func mergeUniqueStrings(existing, incoming []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	merged := make([]string, 0, len(existing)+len(incoming))
+	for _, value := range existing {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, trimmed)
+	}
+	for _, value := range incoming {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, trimmed)
+	}
+	return merged
+}
+
+func sortedUniqueStrings(values []string) []string {
+	result := mergeUniqueStrings(nil, values)
+	sort.Slice(result, func(i, j int) bool {
+		return strings.ToLower(result[i]) < strings.ToLower(result[j])
+	})
+	return result
+}
+
+func maxTime(left, right time.Time) time.Time {
+	if right.After(left) {
+		return right
+	}
+	return left
+}
+
 func matchesSBOMRowFilters(row sbomRow, search string, typeFilters, managerFilters, licenseFilters []string) bool {
 	if len(typeFilters) > 0 && !containsExactLower(typeFilters, row.Type) {
 		return false
@@ -577,14 +766,9 @@ func matchesSBOMRowFilters(row sbomRow, search string, typeFilters, managerFilte
 	if search == "" {
 		return true
 	}
-	searchable := strings.ToLower(strings.Join([]string{
-		row.Image,
-		row.Name,
-		row.Version,
-		row.PackageManager,
-		row.License,
-		row.PURL,
-	}, " "))
+	searchableParts := []string{row.Image, row.Name, row.Version, row.PackageManager, row.License, row.PURL}
+	searchableParts = append(searchableParts, row.Images...)
+	searchable := strings.ToLower(strings.Join(searchableParts, " "))
 	return strings.Contains(searchable, search)
 }
 
@@ -636,19 +820,15 @@ func sortSBOMRows(rows []sbomRow, sortBy, sortDir string) {
 		case "cvecount":
 			cmp = left.LinkedVulnerabilityCount - right.LinkedVulnerabilityCount
 		default:
-			if left.ScannedAt.Equal(right.ScannedAt) {
-				cmp = compare(left.Name, right.Name)
-			} else {
-				if left.ScannedAt.Before(right.ScannedAt) {
-					cmp = -1
-				} else {
-					cmp = 1
-				}
-			}
+			cmp = right.LinkedVulnerabilityCount - left.LinkedVulnerabilityCount
 		}
 
 		if cmp == 0 {
-			return compare(left.Name, right.Name) < 0
+			nameCmp := compare(left.Name, right.Name)
+			if nameCmp != 0 {
+				return nameCmp < 0
+			}
+			return compare(left.Image, right.Image) < 0
 		}
 		if desc {
 			return cmp > 0
@@ -723,6 +903,61 @@ func manualScanErrorStatus(err error) int {
 		return http.StatusInternalServerError
 	}
 	return http.StatusInternalServerError
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, out any) error {
+	if maxBytes > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	}
+	if contentType := strings.TrimSpace(r.Header.Get("Content-Type")); contentType != "" && !strings.HasPrefix(strings.ToLower(contentType), "application/json") {
+		return errors.New("unsupported content type")
+	}
+
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("request body must contain a single JSON object")
+	}
+	return nil
+}
+
+func newLoginRateLimiter(window time.Duration, maxAttempts int, blockFor time.Duration) *loginRateLimiter {
+	return &loginRateLimiter{
+		window:      window,
+		maxAttempts: maxAttempts,
+		blockFor:    blockFor,
+		states:      make(map[string]loginLimiterState),
+	}
+}
+
+func (l *loginRateLimiter) Allow(key string) bool {
+	now := time.Now()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	state := l.states[key]
+	if state.blockedUntil.After(now) {
+		return false
+	}
+	if state.windowStart.IsZero() || now.Sub(state.windowStart) > l.window {
+		state.windowStart = now
+		state.attemptCount = 0
+	}
+
+	state.attemptCount++
+	if state.attemptCount > l.maxAttempts {
+		state.blockedUntil = now.Add(l.blockFor)
+		l.states[key] = state
+		return false
+	}
+
+	state.blockedUntil = time.Time{}
+	l.states[key] = state
+	return true
 }
 
 func newRequestID() string {

@@ -72,13 +72,6 @@ func (s *Server) issueAccessToken(username string) (string, time.Time, error) {
 }
 
 func (s *Server) authorizeRequest(r *http.Request) error {
-	if username, password, ok := r.BasicAuth(); ok {
-		if s.validateCredentials(username, password) {
-			return nil
-		}
-		return errors.New("invalid basic auth credentials")
-	}
-
 	tokenString, err := extractBearerToken(r.Header.Get("Authorization"))
 	if err != nil {
 		return err

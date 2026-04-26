@@ -29,8 +29,23 @@ import {
   selectResult,
 } from "./utils/vulnerabilities";
 import { useAuth } from "./auth/AuthContext";
+import { debugLog } from "./utils/debug";
 
 type DashboardMode = "global" | "manual" | "image" | "sbom";
+
+function resolveDefaultTrendWindow(): TrendWindow {
+  const allowed = new Set<TrendWindow>(["1m", "10m", "1h", "24h", "1mo"]);
+  const configured = String(import.meta.env.VITE_DEFAULT_TREND_WINDOW ?? "").trim();
+  const candidates = configured.split(",").map((value) => value.trim()).filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (allowed.has(candidate as TrendWindow)) {
+      return candidate as TrendWindow;
+    }
+  }
+
+  return "1mo";
+}
 
 export default function App() {
   const { logout } = useAuth();
@@ -38,7 +53,7 @@ export default function App() {
   const nofixStatuses = ["affected", "will_not_fix", "fix_deferred", "end_of_life"];
   const [dashboardMode, setDashboardMode] = useState<DashboardMode>("global");
   const [activeImage, setActiveImage] = useState<string | null>(null);
-  const [trendWindow, setTrendWindow] = useState<TrendWindow>("30d");
+  const [trendWindow, setTrendWindow] = useState<TrendWindow>(resolveDefaultTrendWindow);
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [tableSeverities, setTableSeverities] = useState<string[]>(defaultSeverities);
   const [tableStatuses, setTableStatuses] = useState<string[]>([]);
@@ -89,6 +104,28 @@ export default function App() {
     || null;
 
   useEffect(() => {
+    debugLog("app", "dashboard updated", {
+      dashboardMode,
+      activeImage,
+      selectedImage: selectedAutomatedImage,
+      containers: containersQuery.data?.length ?? 0,
+      scanResults: data.length,
+      globalRows: globalRows.length,
+      groupedRows: groupedGlobalRows.length,
+      trendWindow,
+    });
+  }, [
+    activeImage,
+    containersQuery.data?.length,
+    dashboardMode,
+    data.length,
+    globalRows.length,
+    groupedGlobalRows.length,
+    selectedAutomatedImage,
+    trendWindow,
+  ]);
+
+  useEffect(() => {
     if (!hasUnsavedManual) {
       return undefined;
     }
@@ -113,15 +150,24 @@ export default function App() {
   }, [hasUnsavedManual]);
 
   async function navigateTo(mode: DashboardMode, image: string | null = null) {
+    debugLog("nav", "navigate requested", {
+      fromMode: dashboardMode,
+      toMode: mode,
+      nextImage: image,
+      hasUnsavedManual,
+    });
+
     if (dashboardMode === "manual" && mode !== "manual" && hasUnsavedManual) {
       const confirmed = globalThis.confirm("You have an unsaved manual scan report. Leave this dashboard and delete it?");
       if (!confirmed) {
+        debugLog("nav", "navigate cancelled by user", { fromMode: dashboardMode, toMode: mode });
         return;
       }
 
       try {
         await cleanupUnsavedMutation.mutateAsync();
       } catch {
+        debugLog("nav", "navigate blocked by cleanup error", { fromMode: dashboardMode, toMode: mode });
         globalThis.alert("Failed to clear the unsaved manual report. Please try again.");
         return;
       }
@@ -131,6 +177,11 @@ export default function App() {
     setActiveImage(mode === "image" ? image : null);
     setTableSeverities(defaultSeverities);
     setTableStatuses([]);
+
+    debugLog("nav", "navigate state set", {
+      toMode: mode,
+      toImage: mode === "image" ? image : null,
+    });
   }
 
   const activeCard = useMemo(() => {

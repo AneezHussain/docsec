@@ -43,6 +43,7 @@ export type AutomatedSBOMComponent = {
 
 export type AutomatedSBOMRow = {
   image: string;
+  images?: string[];
   scannedAt: string;
   type: string;
   name: string;

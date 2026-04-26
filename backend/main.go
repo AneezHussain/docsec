@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"trivy-uo/backend/api"
 	"trivy-uo/backend/dockerclient"
 	"trivy-uo/backend/metrics"
+	"trivy-uo/backend/nvdclient"
 	"trivy-uo/backend/scanner"
 	"trivy-uo/backend/scheduler"
 	"trivy-uo/backend/store"
@@ -20,8 +22,14 @@ import (
 func main() {
 	addr := envOrDefault("BACKEND_ADDR", ":8081")
 	trivyServerURL := envOrDefault("TRIVY_SERVER", "http://localhost:8080")
+	nvdAPIURL := envOrDefault("NVD_API_URL", "https://services.nvd.nist.gov/rest/json/cves/2.0")
+	nvdAPIKey := strings.TrimSpace(os.Getenv("NVD_API_KEY"))
 	manualReportsDir := envOrDefault("MANUAL_REPORTS_DIR", "/data/manual-reports")
 	scanInterval := durationOrDefault("SCAN_INTERVAL", 15*time.Minute)
+	if scanInterval <= 0 {
+		log.Fatalf("invalid SCAN_INTERVAL: must be > 0")
+	}
+	corsAllowedOrigins := parseCSV(envOrDefault("CORS_ALLOWED_ORIGINS", "http://localhost:3033"))
 
 	dockerSvc, err := dockerclient.New()
 	if err != nil {
@@ -34,15 +42,22 @@ func main() {
 		log.Fatalf("failed to initialize manual report store: %v", err)
 	}
 	metricSvc := metrics.New()
-	scannerSvc := scanner.New(trivyServerURL)
+	nvdSvc := nvdclient.New(nvdAPIURL, nvdAPIKey)
+	scannerSvc := scanner.New(trivyServerURL, nvdSvc)
+	authUsername := requiredEnv("AUTH_USERNAME")
+	authPassword := requiredEnv("AUTH_PASSWORD")
+	jwtSecret := requiredEnv("AUTH_JWT_SECRET")
+	if len(jwtSecret) < 32 {
+		log.Fatalf("AUTH_JWT_SECRET must be at least 32 characters")
+	}
 	authConfig := api.AuthConfig{
-		Username:  envOrDefault("AUTH_USERNAME", "admin"),
-		Password:  envOrDefault("AUTH_PASSWORD", "admin"),
-		JWTSecret: envOrDefault("AUTH_JWT_SECRET", "dev-only-change-me"),
+		Username:  authUsername,
+		Password:  authPassword,
+		JWTSecret: jwtSecret,
 		TokenTTL:  durationOrDefault("AUTH_TOKEN_TTL", 1*time.Hour),
 		Issuer:    envOrDefault("AUTH_JWT_ISSUER", "trivy-uo"),
 	}
-	apiServer := api.NewServer(dockerSvc, scannerSvc, metricSvc, storeSvc, manualStoreSvc, authConfig)
+	apiServer := api.NewServer(dockerSvc, scannerSvc, metricSvc, storeSvc, manualStoreSvc, authConfig, corsAllowedOrigins)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -74,6 +89,7 @@ func main() {
 
 	log.Printf("backend listening on %s", addr)
 	log.Printf("trivy server target: %s", trivyServerURL)
+	log.Printf("nvd api target: %s", nvdAPIURL)
 	log.Printf("manual reports dir: %s", manualReportsDir)
 	log.Printf("automated scan interval: %s", scanInterval)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -89,6 +105,14 @@ func envOrDefault(key, fallback string) string {
 	return value
 }
 
+func requiredEnv(key string) string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		log.Fatalf("missing required environment variable %s", key)
+	}
+	return value
+}
+
 func durationOrDefault(key string, fallback time.Duration) time.Duration {
 	value := os.Getenv(key)
 	if value == "" {
@@ -100,4 +124,25 @@ func durationOrDefault(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return duration
+}
+
+func parseCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		value := strings.TrimSpace(part)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	if len(out) == 0 {
+		log.Fatalf("invalid CORS_ALLOWED_ORIGINS: at least one origin is required")
+	}
+	return out
 }

@@ -12,7 +12,7 @@ import {
 import { queryRange } from "../api/prometheus";
 import type { AutomatedSBOMQuery, ManualScanRequest } from "../types";
 
-export type TrendWindow = "1m" | "10m" | "1h" | "24h" | "30d" | "1mo";
+export type TrendWindow = "1m" | "10m" | "1h" | "24h" | "1mo";
 
 export function useContainers() {
   return useQuery({
@@ -131,8 +131,6 @@ function resolveTrendWindow(window: TrendWindow, end: Date): { start: Date; step
       return { start: new Date(end.getTime() - 1 * 60 * 60 * 1000), step: "30s" };
     case "24h":
       return { start: new Date(end.getTime() - 24 * 60 * 60 * 1000), step: "2m" };
-    case "30d":
-      return { start: new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000), step: "15m" };
     case "1mo":
       return { start: new Date(end.getTime() - 31 * 24 * 60 * 60 * 1000), step: "15m" };
     default:

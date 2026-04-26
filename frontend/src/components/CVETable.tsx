@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   type CellContext,
   type ColumnDef,
@@ -22,6 +22,24 @@ type Props = Readonly<{
 }>;
 
 type SeverityKey = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
+
+type CvssRangeOption = {
+  key: string;
+  label: string;
+  min?: number;
+  max?: number;
+  includeUnknown?: boolean;
+};
+
+const SEVERITY_OPTIONS: SeverityKey[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"];
+const STATUS_OPTIONS = ["fixed", "affected", "will_not_fix", "fix_deferred", "end_of_life"];
+const CVSS_RANGE_OPTIONS: CvssRangeOption[] = [
+  { key: "critical", label: "Critical (9.0-10.0)", min: 9, max: 10 },
+  { key: "high", label: "High (7.0-8.9)", min: 7, max: 8.9 },
+  { key: "medium", label: "Medium (4.0-6.9)", min: 4, max: 6.9 },
+  { key: "low", label: "Low (0.1-3.9)", min: 0.1, max: 3.9 },
+  { key: "unknown", label: "Unknown (-)", includeUnknown: true },
+];
 
 type CategoryView = {
   image: string;
@@ -88,6 +106,10 @@ function renderFixedVersionCell(ctx: CellContext<Vulnerability, unknown>) {
   return ctx.getValue<string>() || "-";
 }
 
+function renderCvssCell(ctx: CellContext<Vulnerability, unknown>) {
+  return formatCvssScore(ctx.row.original.CVSSScore);
+}
+
 function getRuntimeMeta(containerRunning?: boolean): { runtimeClass: "running" | "stopped" | "unknown"; runtimeLabel: string } {
   if (containerRunning === true) {
     return { runtimeClass: "running", runtimeLabel: "Running" };
@@ -103,6 +125,13 @@ function getSeveritySummary(selectedSeverities: string[]): string {
     return "";
   }
   return `(${selectedSeverities.length})`;
+}
+
+function getSelectedCountSummary(values: string[]): string {
+  if (values.length === 0) {
+    return "";
+  }
+  return `(${values.length})`;
 }
 
 function createExpandedMap(groups: CategoryView[]): Record<string, boolean> {
@@ -195,6 +224,7 @@ function GlobalCardsSection({
                         <th>Package</th>
                         <th>Severity</th>
                         <th>Status</th>
+                        <th>CVSS</th>
                         <th>Installed</th>
                         <th>Fixed</th>
                       </tr>
@@ -224,6 +254,7 @@ function GlobalCardsSection({
                               <span className={`filter-pill severity-${severity.toLowerCase()} severity-cell-pill`}>{severity}</span>
                             </td>
                             <td>{row.Status || "-"}</td>
+                            <td>{formatCvssScore(row.CVSSScore)}</td>
                             <td>{row.InstalledVersion || "-"}</td>
                             <td>{fixed}</td>
                           </tr>
@@ -284,12 +315,10 @@ export function CVETable({
   onSelectedStatusesChange,
   containerRunningByImage,
 }: Props) {
-  const severityOptions: SeverityKey[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"];
-  const statusOptions = ["fixed", "affected", "will_not_fix", "fix_deferred", "end_of_life"];
-
   const [globalFilter, setGlobalFilter] = useState("");
-  const [selectedSeveritiesLocal, setSelectedSeveritiesLocal] = useState<string[]>(severityOptions);
+  const [selectedSeveritiesLocal, setSelectedSeveritiesLocal] = useState<string[]>(SEVERITY_OPTIONS);
   const [selectedStatusesLocal, setSelectedStatusesLocal] = useState<string[]>([]);
+  const [selectedCvssRangesLocal, setSelectedCvssRangesLocal] = useState<string[]>([]);
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [cardPagination, setCardPagination] = useState<Record<string, number>>({});
@@ -298,11 +327,15 @@ export function CVETable({
   const setSelectedSeverities = onSelectedSeveritiesChange ?? setSelectedSeveritiesLocal;
   const selectedStatuses = selectedStatusesProp ?? selectedStatusesLocal;
   const setSelectedStatuses = onSelectedStatusesChange ?? setSelectedStatusesLocal;
+  const selectedCvssRanges = selectedCvssRangesLocal;
+  const setSelectedCvssRanges = setSelectedCvssRangesLocal;
 
   const severityDropdownRef = useRef<HTMLDetailsElement | null>(null);
   const statusDropdownRef = useRef<HTMLDetailsElement | null>(null);
+  const cvssDropdownRef = useRef<HTMLDetailsElement | null>(null);
 
-  const normalizedSearch = globalFilter.trim().toLowerCase();
+  const deferredGlobalFilter = useDeferredValue(globalFilter);
+  const normalizedSearch = deferredGlobalFilter.trim().toLowerCase();
 
   const matchesFilters = useCallback(
     (row: Vulnerability) => {
@@ -310,9 +343,11 @@ export function CVETable({
       const passText = normalizedSearch === "" || text.includes(normalizedSearch);
       const passSeverity = selectedSeverities.length === 0 || selectedSeverities.includes((row.Severity || "UNKNOWN").toUpperCase());
       const passStatus = selectedStatuses.length === 0 || selectedStatuses.includes((row.Status || "").toLowerCase());
-      return passText && passSeverity && passStatus;
+      const cvssRange = resolveCvssRangeKey(row.CVSSScore, CVSS_RANGE_OPTIONS);
+      const passCvss = selectedCvssRanges.length === 0 || selectedCvssRanges.includes(cvssRange);
+      return passText && passSeverity && passStatus && passCvss;
     },
-    [normalizedSearch, selectedSeverities, selectedStatuses],
+    [normalizedSearch, selectedCvssRanges, selectedSeverities, selectedStatuses],
   );
 
   const flatFiltered = useMemo(() => {
@@ -400,6 +435,11 @@ export function CVETable({
         cell: renderSeverityCell,
       },
       { accessorKey: "Status", header: "Status" },
+      {
+        id: "cvss",
+        header: "CVSS",
+        cell: renderCvssCell,
+      },
       { accessorKey: "InstalledVersion", header: "Installed" },
       {
         accessorKey: "FixedVersion",
@@ -423,7 +463,7 @@ export function CVETable({
     setPagination((prev) => ({ ...prev, pageIndex: 0 }));
     setExpandedCards({});
     setCardPagination({});
-  }, [globalFilter, selectedSeverities, selectedStatuses, isGlobal]);
+  }, [globalFilter, selectedCvssRanges, selectedSeverities, selectedStatuses, isGlobal]);
 
   useEffect(() => {
     const onDocumentClick = (event: MouseEvent) => {
@@ -436,6 +476,10 @@ export function CVETable({
       if (statusDropdownRef.current && !statusDropdownRef.current.contains(target)) {
         statusDropdownRef.current.removeAttribute("open");
       }
+
+      if (cvssDropdownRef.current && !cvssDropdownRef.current.contains(target)) {
+        cvssDropdownRef.current.removeAttribute("open");
+      }
     };
 
     document.addEventListener("mousedown", onDocumentClick);
@@ -443,6 +487,8 @@ export function CVETable({
   }, []);
 
   const severitySummary = getSeveritySummary(selectedSeverities);
+  const statusSummary = getSelectedCountSummary(selectedStatuses);
+  const cvssSummary = getSelectedCountSummary(selectedCvssRanges);
   const isLocalView = !isGlobal;
 
   return (
@@ -465,14 +511,14 @@ export function CVETable({
             <label>
               <input
                 type="checkbox"
-                checked={selectedSeverities.length === severityOptions.length}
+                checked={selectedSeverities.length === SEVERITY_OPTIONS.length}
                 onChange={(e) => {
-                  setSelectedSeverities(e.target.checked ? [...severityOptions] : []);
+                  setSelectedSeverities(e.target.checked ? [...SEVERITY_OPTIONS] : []);
                 }}
               />
               <span>ALL</span>
             </label>
-            {severityOptions.map((severity) => (
+            {SEVERITY_OPTIONS.map((severity) => (
               <label key={severity}>
                 <input
                   type="checkbox"
@@ -492,20 +538,20 @@ export function CVETable({
 
         <details className="filter-dropdown" ref={statusDropdownRef}>
           <summary>
-            Status {selectedStatuses.length > 0 ? `(${selectedStatuses.length})` : ""}
+            Status {statusSummary}
           </summary>
           <div className="filter-menu">
             <label>
               <input
                 type="checkbox"
-                checked={selectedStatuses.length === statusOptions.length}
+                checked={selectedStatuses.length === STATUS_OPTIONS.length}
                 onChange={(e) => {
-                  setSelectedStatuses(e.target.checked ? [...statusOptions] : []);
+                  setSelectedStatuses(e.target.checked ? [...STATUS_OPTIONS] : []);
                 }}
               />
               <span>ALL</span>
             </label>
-            {statusOptions.map((status) => (
+            {STATUS_OPTIONS.map((status) => (
               <label key={status}>
                 <input
                   type="checkbox"
@@ -518,6 +564,39 @@ export function CVETable({
                   }}
                 />
                 <span>{status}</span>
+              </label>
+            ))}
+          </div>
+        </details>
+
+        <details className="filter-dropdown" ref={cvssDropdownRef}>
+          <summary>
+            CVSS {cvssSummary}
+          </summary>
+          <div className="filter-menu">
+            <label>
+              <input
+                type="checkbox"
+                checked={selectedCvssRanges.length === CVSS_RANGE_OPTIONS.length}
+                onChange={(e) => {
+                  setSelectedCvssRanges(e.target.checked ? CVSS_RANGE_OPTIONS.map((option) => option.key) : []);
+                }}
+              />
+              <span>ALL</span>
+            </label>
+            {CVSS_RANGE_OPTIONS.map((option) => (
+              <label key={option.key}>
+                <input
+                  type="checkbox"
+                  checked={selectedCvssRanges.includes(option.key)}
+                  onChange={() => {
+                    const next = selectedCvssRanges.includes(option.key)
+                      ? selectedCvssRanges.filter((value) => value !== option.key)
+                      : [...selectedCvssRanges, option.key];
+                    setSelectedCvssRanges(next);
+                  }}
+                />
+                <span>{option.label}</span>
               </label>
             ))}
           </div>
@@ -580,6 +659,18 @@ export function CVETable({
               <span className="pill-close">x</span>
             </button>
           ))}
+
+          {selectedCvssRanges.map((range) => (
+            <button
+              key={`cvss-${range}`}
+              className="filter-pill status-pill"
+              onClick={() => setSelectedCvssRanges(selectedCvssRanges.filter((value) => value !== range))}
+              title={`Remove ${range}`}
+            >
+              CVSS: {cvssRangeLabel(range, CVSS_RANGE_OPTIONS)}
+              <span className="pill-close">x</span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -589,7 +680,7 @@ export function CVETable({
             pagedGrouped={pagedGrouped}
             expandedCards={expandedCards}
             selectedSeverities={selectedSeverities}
-            severityOptions={severityOptions}
+            severityOptions={SEVERITY_OPTIONS}
             cardPagination={cardPagination}
             groupedSerialOffsets={groupedSerialOffsets}
             setExpandedCards={setExpandedCards}
@@ -696,7 +787,7 @@ function computeSeverityCounts(rows: Vulnerability[]): Record<SeverityKey, numbe
 
 function exportFilteredCsv(rows: CategoryView[] | Vulnerability[], grouped: boolean) {
   if (grouped) {
-    const headers = ["Image", "CVE", "Package", "Severity", "Status", "Installed", "Fixed"];
+    const headers = ["Image", "CVE", "Package", "Severity", "Status", "CVSS", "Installed", "Fixed"];
     const groupedRows = rows as CategoryView[];
     const lines: string[] = [];
 
@@ -710,6 +801,7 @@ function exportFilteredCsv(rows: CategoryView[] | Vulnerability[], grouped: bool
           packages || "",
           (row.Severity || "UNKNOWN").toUpperCase(),
           row.Status || "",
+          formatCvssScore(row.CVSSScore),
           row.InstalledVersion || "",
           fixed,
         ];
@@ -721,7 +813,7 @@ function exportFilteredCsv(rows: CategoryView[] | Vulnerability[], grouped: bool
     return;
   }
 
-  const headers = ["CVE", "Package", "Severity", "Status", "Installed", "Fixed"];
+  const headers = ["CVE", "Package", "Severity", "Status", "CVSS", "Installed", "Fixed"];
   const flatRows = rows as Vulnerability[];
 
   const lines = flatRows.map((row) => {
@@ -732,6 +824,7 @@ function exportFilteredCsv(rows: CategoryView[] | Vulnerability[], grouped: bool
       packages || "",
       (row.Severity || "UNKNOWN").toUpperCase(),
       row.Status || "",
+      formatCvssScore(row.CVSSScore),
       row.InstalledVersion || "",
       fixed,
     ];
@@ -788,4 +881,46 @@ function parseCVE(id?: string): { year: number; seq: number } {
     year: Number(match[1]) || 0,
     seq: Number(match[2]) || 0,
   };
+}
+
+function formatCvssScore(score?: number | string): string {
+  if (score === undefined || score === null || score === "") {
+    return "-";
+  }
+
+  const parsed = typeof score === "number" ? score : Number(score);
+  if (!Number.isFinite(parsed)) {
+    return "-";
+  }
+
+  return parsed.toFixed(1);
+}
+
+function resolveCvssRangeKey(score: number | string | undefined, options: CvssRangeOption[]): string {
+  if (score === undefined || score === null || score === "") {
+    return "unknown";
+  }
+
+  const parsed = typeof score === "number" ? score : Number(score);
+  if (!Number.isFinite(parsed)) {
+    return "unknown";
+  }
+
+  for (const option of options) {
+    if (option.includeUnknown) {
+      continue;
+    }
+    const min = option.min ?? Number.NEGATIVE_INFINITY;
+    const max = option.max ?? Number.POSITIVE_INFINITY;
+    if (parsed >= min && parsed <= max) {
+      return option.key;
+    }
+  }
+
+  return "unknown";
+}
+
+function cvssRangeLabel(key: string, options: CvssRangeOption[]): string {
+  const option = options.find((value) => value.key === key);
+  return option?.label ?? key;
 }
