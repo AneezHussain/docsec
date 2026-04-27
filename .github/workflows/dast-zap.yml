@@ -1,4 +1,4 @@
-name: Build and DAST Scan
+name: OWASP ZAP SCAN
 
 on:
   push:
@@ -9,12 +9,10 @@ on:
 jobs:
   zap_scan:
     runs-on: ubuntu-latest
-    # Define these at the job level so all steps (build, up, down) see them
     env:
       AUTH_USERNAME: zap_ci_user
       AUTH_PASSWORD: zap_ci_password
       AUTH_JWT_SECRET: zap_ci_secret_only_for_testing
-      # Add this to avoid the "network not found" error for your external network
       COMPOSE_PROJECT_NAME: pangolin_stack 
 
     steps:
@@ -22,25 +20,33 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Create External Network
-        # Your docker-compose expects an external network named 'pangolin'
         run: docker network create pangolin || true
 
       - name: Build Images
-        # Docker Compose needs the ENVs even during build to validate the config
         run: docker compose build
 
       - name: Start Services
         run: docker compose up -d
 
+      # Diagnostic Wait Step
       - name: Wait for Frontend
         run: |
-          timeout 60s bash -c 'until curl -s localhost:3033 > /dev/null; do sleep 2; done'
+          set -uxo pipefail
+          echo "Waiting for http://localhost:3033 ..."
+          # Increased to 180s for CI overhead
+          if ! timeout 180s bash -c 'until curl -fsS http://localhost:3033/ > /dev/null; do sleep 5; done'; then
+            echo "::error::Frontend did not become ready in time. Dumping logs for debugging:"
+            docker compose ps
+            docker compose logs --no-color --tail=200
+            exit 1
+          fi
 
       - name: Run OWASP ZAP Scan
         uses: zaproxy/action-baseline@v0.13.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          target: 'http://localhost:3033'
+          # Target localhost:3033 with a trailing slash to avoid redirect loops
+          target: 'http://localhost:3033/'
           docker_name: 'ghcr.io/zaproxy/zaproxy:stable'
           fail_action: true
 
