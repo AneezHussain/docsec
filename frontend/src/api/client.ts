@@ -1,6 +1,16 @@
 import axios from "axios";
 import { debugLog, debugWarn, isDebugEnabled } from "../utils/debug";
 
+declare module "axios" {
+  export interface AxiosRequestConfig {
+    __startedAt?: number;
+  }
+
+  export interface InternalAxiosRequestConfig {
+    __startedAt?: number;
+  }
+}
+
 let tokenProvider: (() => string | null) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
@@ -23,7 +33,7 @@ export function registerUnauthorizedHandler(handler: () => void) {
 }
 
 api.interceptors.request.use((config) => {
-  (config as any).__startedAt = performance.now();
+  config.__startedAt = performance.now();
   if (isDebugEnabled()) {
     debugLog("api", "request", {
       method: config.method,
@@ -44,7 +54,7 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => {
-    const startedAt = (response.config as any).__startedAt;
+    const startedAt = response.config.__startedAt;
     const durationMs = typeof startedAt === "number" ? Math.round(performance.now() - startedAt) : undefined;
     if (isDebugEnabled()) {
       debugLog("api", "response", {
@@ -78,7 +88,7 @@ api.interceptors.response.use(
 );
 
 prom.interceptors.request.use((config) => {
-  (config as any).__startedAt = performance.now();
+  config.__startedAt = performance.now();
   if (isDebugEnabled()) {
     debugLog("prom", "request", {
       method: config.method,
@@ -92,7 +102,7 @@ prom.interceptors.request.use((config) => {
 
 prom.interceptors.response.use(
   (response) => {
-    const startedAt = (response.config as any).__startedAt;
+    const startedAt = response.config.__startedAt;
     const durationMs = typeof startedAt === "number" ? Math.round(performance.now() - startedAt) : undefined;
     if (isDebugEnabled()) {
       debugLog("prom", "response", {
