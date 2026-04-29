@@ -351,7 +351,7 @@ export function CVETable({
   );
 
   const flatFiltered = useMemo(() => {
-    const next = rows.filter(Boolean).filter((row) => matchesFilters(row));
+    const next = rows.filter((row): row is Vulnerability => row !== null && row !== undefined).filter((row) => matchesFilters(row));
     next.sort(compareByLatestCVE);
     return next;
   }, [rows, matchesFilters]);
@@ -364,7 +364,7 @@ export function CVETable({
     const next: CategoryView[] = [];
 
     for (const group of groupedRows) {
-      const visibleRows = (group.vulnerabilities || []).filter(Boolean).filter((row) => matchesFilters(row)).sort(compareByLatestCVE);
+      const visibleRows = (group.vulnerabilities || []).filter((row): row is Vulnerability => row !== null && row !== undefined).filter((row) => matchesFilters(row)).sort(compareByLatestCVE);
       if (visibleRows.length === 0) {
         continue;
       }
