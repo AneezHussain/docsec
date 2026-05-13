@@ -16,6 +16,18 @@ It provides:
 - Metrics: Prometheus
 - Runtime: Docker Compose
 
+## Screenshots
+
+![Global Dashboard (Total CVE Count)](assets/17ZhNjQWC0sEgGFsHx0AoGAAd3CcN5bWfrrWQo3IJ_s=.png)
+
+![Global Dashboard (Per Image CVE Count)](assets/VXjPOTpKEPWFYqZBCCwpYDUeQZVOwYqN71yxHSlQaZ4=.png)
+
+![Manual Scan](assets/klzSTnmlXFKEXCB7QIG3ov6d15wsWUehM966qiRofYE=.png)
+
+![Results with Filter options and CSV Export](assets/1zSYdtNOjY2pa5eP83n1DbJL9pofTUCE-qj5bLmGzag=.png)
+
+![Environment SBOM Directory](assets/0-XGkkAbTy0YlDTanPMJbAzGq7B7f7U817IOtP6jueY=.png)
+
 ## Prerequisites
 
 - Docker Desktop (or Docker Engine + Docker Compose v2)
