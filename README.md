@@ -1,4 +1,4 @@
-# DocSec
+# Docsec - Container Security and Vulnerabilitiy Management Platform
 
 DocSec is a container security dashboard built around Trivy.
 It provides:
