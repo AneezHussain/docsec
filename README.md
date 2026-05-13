@@ -15,7 +15,7 @@ It provides:
 - Scanner: Trivy server mode
 - Metrics: Prometheus
 - Runtime: Docker Compose
-- 
+
 ## Prerequisites
 
 - Docker Desktop (or Docker Engine + Docker Compose v2)
