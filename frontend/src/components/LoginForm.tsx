@@ -27,7 +27,7 @@ export function LoginForm({ onSubmit }: Readonly<Props>) {
   return (
     <div className="auth-shell">
       <form className="auth-card" onSubmit={handleSubmit}>
-        <h1>Trivy Ops Login</h1>
+        <h1>Docsec Login</h1>
         <p>Authenticate with your configured backend credentials.</p>
 
         <label>
